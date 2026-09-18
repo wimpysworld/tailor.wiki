@@ -2,7 +2,7 @@
 
 Use `.tailor.yml` to choose the files and GitHub settings that Tailor manages.
 
-[Swatches](#swatches) · [Go support](#go-support) · [Licences](#licences) · [Default set](#default-swatch-set) · [Modes](#alteration-modes) · [Default merging](#default-merging) · [Config example](#config-file)
+[Swatches](#swatches) · [Managed development files](#managed-development-files) · [Go support](#go-support) · [MCP support](#mcp-support) · [Licences](#licences) · [Default set](#default-swatch-set) · [Modes](#alteration-modes) · [Default merging](#default-merging) · [Config example](#config-file)
 
 ## Swatches
 
@@ -19,6 +19,36 @@ Without repository context, Tailor leaves `{{ADVISORY_URL}}` and `{{SUPPORT_URL}
 With default modes, the next `tailor alter` repairs `SECURITY.md`, but preserves the existing first-fit `.github/ISSUE_TEMPLATE/config.yml`. Replace its support token manually with `https://github.com/<owner>/<repo>/blob/HEAD/SUPPORT.md`.
 
 Alternatively, use `tailor alter --recut` to regenerate the issue configuration. This overwrites all eligible first-fit swatches, not just that file.
+
+## Managed development files
+
+Tailor manages Just and Nix loaders separately from ordinary swatches. The ordinary default set remains 29 entries. The `justfile` and `flake.nix` entries only control creation when those roots are missing.
+
+Tailor preserves an existing `justfile` or `flake.nix` for every mode and when its swatch entry is omitted. Tailor reports that root as preserved and gives loader adoption guidance. A missing root with mode `never` or an omitted entry stays missing and produces no root guidance. Connect an existing root only when the exact loader line is absent:
+
+```just
+import 'just/loader.just'
+```
+
+Add this expression to the existing Nix package list:
+
+```nix
+++ import ./nix/loader.nix { inherit pkgs; }
+```
+
+The Nix loader adds package lists only. It can use packages from the existing `pkgs` set, but it does not add flake inputs or change outputs. Review and add new `.nix` files to Git, because Nix flakes exclude untracked files. Tailor does not inspect or stage the Git index.
+
+Tailor always reconciles `just/loader.just`, `nix/loader.nix`, and `just/tailor.just`. Go, Pages, and the Playwright package fragment use their Boolean declarations:
+
+| Declaration | Managed fragment action |
+| --- | --- |
+| `true` | Create the fragment or replace its owned content. |
+| `false` | Remove only an owned fragment. |
+| Absent | Do not inspect or change the fragment. |
+
+Owned files start with `# Managed by Tailor: <registered path>`. Tailor stops on an unmarked file at a managed destination. A disabled fragment with a missing destination causes no change.
+
+The generated root requires Just 1.23.0 or later. Recipe names are unique: core owns `alter`, `measure`, `release`, and `lint`; Go owns `build`, `test`, and `lint-go`; Pages owns `pages`.
 
 ## Go support
 
@@ -76,13 +106,45 @@ Before Tailor creates or replaces the release configuration, `Dockerfile` must b
 
 Before Tailor creates or replaces the builder workflow, it checks the lint and release configurations. Both must already be regular files, or Tailor must plan to create them. Tailor does not check the contents of customised configurations.
 
-When Go is enabled, a newly rendered `justfile` adds `build` and `test` recipes for `go build ./...` and `go test ./...`. Its `lint` recipe runs golangci-lint and actionlint. Tailor keeps the other shipped recipes.
+When Go is true, Tailor creates or updates `just/go.just` and `nix/go.nix`. The Just fragment adds `build`, `test`, and `lint-go`. The Nix fragment adds Go, golangci-lint, and GoReleaser from the existing `pkgs` set.
 
 Newly rendered Dependabot configuration includes `gomod` when Go is true and omits it when Go is false. An absent Go setting keeps the legacy `gomod` entry. GitHub Actions and Nix entries remain.
 
-Existing first-fit files stay unchanged after you enable Go. Review customised files and add the Go commands yourself. `tailor alter --recut` replaces all eligible first-fit files, not only Go files. `never` always preserves a file.
+Existing first-fit ordinary swatches stay unchanged after you enable Go. `tailor alter --recut` replaces all eligible first-fit ordinary swatches, not only Go files. `never` always preserves an ordinary swatch.
 
-Set Go to false, or remove the setting, to stop Tailor managing the four Go-only swatches. Tailor preserves existing files, even with `--recut`. Existing builder workflows still run on GitHub. Remove or disable that workflow yourself if you want it to stop.
+Set Go to false to remove only the owned managed fragments and stop ordinary Go swatch processing. Remove the setting to leave managed fragments untouched. In both cases, Tailor preserves existing ordinary Go swatches, even with `--recut`. Existing builder workflows still run on GitHub.
+
+## MCP support
+
+Enable a headless, isolated Playwright MCP browser:
+
+```yaml
+mcp:
+  playwright: true
+```
+
+Playwright is independent of Pages. You can enable Playwright when `pages` is absent or `pages.enabled` is false. The MCP server launches and owns its browser. The optional `just pages` command only starts a separate Pages preview server.
+
+A true declaration adds `nix/playwright.nix`, which supplies `playwright-mcp` with Chromium from the existing Nix packages. It also creates these client files only when each file is missing:
+
+| Client | Starter file | Playwright entry |
+|---|---|---|
+| Claude | `.mcp.json` | `mcpServers.playwright` |
+| Codex | `.codex/config.toml` | `mcp_servers.playwright` |
+| OpenCode | `opencode.json` | `mcp.playwright` |
+| Pi | `.pi/mcp.json` | `mcpServers.playwright` |
+
+Tailor does not parse or merge an existing client file. It preserves regular files and final symlinks, then gives the entry name for manual adoption. Review the starter before you add it to Git.
+
+All starters run `playwright-mcp` with `--headless --isolated`. They do not use a manual stdio process, CDP endpoint, dynamic port, runtime download, or Playwright Just fragment. Your client applies its normal MCP tool approval controls.
+
+The Pi starter alone passes a non-empty `HTTPS_PROXY` value to `--proxy-server`. An empty or unset value disables this mapping. Do not put proxy credentials in command output or documentation. Tailor does not claim that the Claude, Codex, or OpenCode starters use this proxy setting.
+
+Set `mcp.playwright: false` to remove only an owned `nix/playwright.nix`. Tailor preserves all client files and warns that their server entries can refer to a missing `playwright-mcp` executable. Remove or disable those entries manually. An absent setting does not inspect or change any of the five paths.
+
+Tailor accepts only the `playwright` key and a Boolean value. Null sections, null values, duplicate or unknown keys, strings, numbers, lists, and nested values are errors. An empty `mcp: {}` mapping keeps the section but leaves Playwright undeclared.
+
+New configs set `languages.go`, `pages.enabled`, and `mcp.playwright` to false. Existing configs preserve an absent MCP section, an empty mapping, and explicit true or false values across default merging and later writes. Follow the [activation steps](Commands#activate-playwright-mcp) after you change the setting.
 
 ## Licences
 
@@ -98,7 +160,7 @@ If the licence fetch fails, check the identifier and API access. Earlier changes
 
 ## Default swatch set
 
-Tailor embeds 29 default swatches:
+Tailor embeds 29 ordinary default swatches. Managed loaders and fragments are a separate class and do not increase this count:
 
 | Swatch | Mode |
 |--------|------|
@@ -138,7 +200,7 @@ Tailor embeds 29 default swatches:
 - **`first-fit`** - Copies a missing file and preserves an existing file, unless `--recut` applies. Use this for files that you customise.
 - **`never`** - Skips the file entirely. Use this to keep a swatch visible in the config without managing its destination.
 
-Config merging differs from ordinary file replacement. Existing wiki and static Pages starter files also have [recut exceptions](Commands#alter).
+Config merging differs from ordinary file replacement. Protected `justfile` and `flake.nix` roots, existing wiki pages, and static Pages starter files also have [recut exceptions](Commands#alter).
 
 The [Pages workflow](GitHub-Pages#workflow) and [wiki workflow](GitHub-wiki#workflow) have their own compatibility and mode checks.
 
@@ -156,19 +218,22 @@ The merge appends missing swatch entries and fills missing supported settings. I
 | `code_quality` | Restores an absent section with `state: not-configured` and fills missing fields. |
 | `ruleset` | Restores an absent default section with `enforcement: active` and fills missing fields at each level. Explicit lists remain whole. |
 | `labels` | Restores default labels when absent or empty. A non-empty list remains unchanged. |
-| `pages` | Adds missing defaults, with `enabled: false`. Does not add personal `links` defaults. |
+| `pages` | Preserves an absent section and an absent `enabled` key. In an existing mapping, adds missing `generator` and `path`, but not `enabled` or personal `links`. |
 | `languages` | Preserves absent and explicit settings. Does not add a missing section or `go` key. |
+| `mcp` | Preserves an absent section, an empty mapping, and an absent or explicit `playwright` value. |
 | `license`, `immutable_releases`, `variables` | Does not add defaults. |
 
-Omitting a managed section does not stop management when merging restores that section. Set `.tailor.yml` to `never`, or omit its swatch entry, to disable default merging. The merge never restores its own `.tailor.yml` entry.
+Omitting a section can stop management only when its merge rule preserves absence. Set `.tailor.yml` to `never`, or omit its swatch entry, to disable all default merging. The merge never restores its own `.tailor.yml` entry.
 
 [Retired-entry cleanup](Commands#retired-workflow-cleanup) and [security prerequisite normalisation](Repository-settings#repository-fields) still apply when default merging is disabled. Security normalisation can change explicit values and reports a warning.
 
 ## Config file
 
-All state lives in `.tailor.yml`. Its twelve sections are `license`, `repository`, `immutable_releases`, `actions`, `code_scanning`, `code_quality`, `ruleset`, `labels`, `variables`, `pages`, `languages`, and `swatches`.
+All state lives in `.tailor.yml`. Its thirteen sections are `license`, `repository`, `immutable_releases`, `actions`, `code_scanning`, `code_quality`, `ruleset`, `labels`, `variables`, `pages`, `languages`, `mcp`, and `swatches`.
 
 Tailor opens `.tailor.yml` relative to the project root. The config must be a regular file no larger than 1 MiB.
+
+This abbreviated example uses custom topics and two swatches, and omits the default labels.
 
 ```yaml
 # Initially fitted by tailor on 2026-03-04
@@ -176,6 +241,9 @@ license: BlueOak-1.0.0
 
 languages:
   go: false
+
+mcp:
+  playwright: false
 
 repository:
   topics:
@@ -326,6 +394,7 @@ If a destination is unsafe, move valuable content aside before you correct the p
 | `ruleset` | [Ruleset](Ruleset) |
 | `pages` | [GitHub Pages](GitHub-Pages) |
 | `languages` | [Go support](#go-support) |
+| `mcp` | [MCP support](#mcp-support) |
 | Wiki files and `repository.has_wiki` | [GitHub wiki](GitHub-wiki) |
 
 See [Commands](Commands) for licence flags, file checks, and the shipped [justfile recipes](Commands#justfile-recipes).
