@@ -22,7 +22,7 @@ Alternatively, use `tailor alter --recut` to regenerate the issue configuration.
 
 ## Managed development files
 
-Tailor manages Just and Nix loaders separately from ordinary swatches. The ordinary default set remains 29 entries. The `justfile` and `flake.nix` entries only control creation when those roots are missing.
+Tailor manages Just and Nix loaders separately from ordinary swatches. The ordinary default set contains 31 entries. The `justfile` and `flake.nix` entries only control creation when those roots are missing.
 
 Tailor preserves an existing `justfile` or `flake.nix` for every mode and when its swatch entry is omitted. Tailor reports that root as preserved and gives loader adoption guidance. A missing root with mode `never` or an omitted entry stays missing and produces no root guidance. Connect an existing root only when the exact loader line is absent:
 
@@ -38,7 +38,7 @@ Add this expression to the existing Nix package list:
 
 The Nix loader adds package lists only. It can use packages from the existing `pkgs` set, but it does not add flake inputs or change outputs. Review and add new `.nix` files to Git, because Nix flakes exclude untracked files. Tailor does not inspect or stage the Git index.
 
-Tailor always reconciles `just/loader.just`, `nix/loader.nix`, and `just/tailor.just`. The fixed loader does not read `.tailor.yml` when Just runs. The generated `lint` dependencies come from the last successful Tailor reconciliation. Go, Pages, and the Playwright package fragment use their Boolean declarations:
+Tailor always reconciles `just/loader.just`, `nix/loader.nix`, and `just/tailor.just`. The fixed loader does not read `.tailor.yml` when Just runs. The generated `build`, `test`, and `lint` dependencies come from the last successful Tailor reconciliation. Go, Pages, and the Playwright package fragment use their Boolean declarations:
 
 | Declaration | Managed fragment action |
 | --- | --- |
@@ -48,26 +48,125 @@ Tailor always reconciles `just/loader.just`, `nix/loader.nix`, and `just/tailor.
 
 Owned files start with `# Managed by Tailor: <registered path>`. Tailor stops on an unmarked file at a managed destination. A disabled fragment with a missing destination causes no change.
 
-The generated root requires Just 1.23.0 or later. Tailor tests generated files with Just 1.23.0 and 1.58.0. Recipe names are unique: core owns `alter`, `measure`, `release`, `lint-actions`, and `lint`; Go owns `build`, `test`, and `lint-go`; Pages owns `pages`.
+The generated root requires Just 1.23.0 or later and owns the sole `default` recipe. The core provides exactly three quality commands: `build`, `test`, and `lint`. It also keeps the operational `setup` and `release` commands. Call `tailor alter`, `tailor baste`, and `tailor measure` directly, without Just wrappers. Pages owns `pages`. `just/go.just` is an empty compatibility import with no recipes.
 
-`lint-actions` runs only `actionlint`. `lint-go` runs only `golangci-lint run`. The `lint` aggregate runs `lint-actions` first, then each registered linter whose capability is explicitly true, in lexical capability order. The current registry adds only `lint-go` for Go; Pages and Playwright register no linter. False and absent declarations are excluded. A fragment retained by an absent declaration keeps its standalone recipe, but the aggregate excludes it.
+Typed registry metadata selects embedded shell bodies for explicitly enabled capabilities. The renderer places those bodies directly in the core in lexical capability order. Preflight checks each selected body in the core. False and absent Go declarations exclude Go bodies. Go, Python, and Rust are the supported quality ecosystems. Empty build and test commands print guidance, then run an optional project script. Workflow lint runs once when a YAML workflow exists, otherwise it prints a skip message. Missing tools and command failures remain errors.
 
-A `never` mode for `justfile` or an ordinary linter config does not disable a selected managed recipe. For example, `languages.go: true` keeps `lint-go` in the aggregate when `.golangci.yml` is `never`. A missing selected tool causes the recipe to fail. Use distinct wrapper names for custom checks because user recipes cannot override managed names.
+A `never` mode for `justfile` or `.golangci.yml` does not disable Go bodies selected by `languages.go: true`. Remove old quality recipes and aliases from preserved roots and project fragments before loader adoption. Move project-specific quality work into the optional scripts below. Retained marked Go fragments with legacy quality recipes require explicit Go enablement for migration, or manual removal of those recipes. Do not rename legacy helpers into another quality API. Release remains independent of language declarations and keeps its existing local tag flow.
 
 If you manually delete a managed Just fragment, Just can fail while it parses every recipe. Run `tailor baste` directly. Review the full plan. After approval, run `tailor alter`. The alteration can change other declared files and repository settings.
 
-Keep the capability declaration explicitly true so that Tailor recreates the fragment. If the declaration is absent, enable it or restore the deleted fragment from Git. Do not edit generated dependencies manually. Do not use `--recut` for this recovery.
+Keep the capability declaration explicitly true so that Tailor recreates the fragment. If the declaration is absent, enable it or restore the deleted fragment from Git. An older retained `just/go.just` can still define `build` or `test`, which conflicts with the new core aggregate. Tailor stops before writes. Set `languages.go: true` to migrate the fragment, or remove or rename its legacy `build` or `test` recipe. Do not edit generated dependencies manually. Do not use `--recut` for this recovery.
+
+### Nix shell cache
+
+New `.envrc` starters watch `nix`, `nix/hooks`, `nix/lib`, `nix/shells`, and their `.nix` files before `use flake`. File watches detect edits. Directory watches detect added or removed fragments, including hook fragments. Missing directories are watched too, so their creation triggers a reload. Watches stay within these four directories, not the whole repository.
+
+Existing `.envrc` files use `first-fit`, so normal alterations preserve them. Manually add this block before your existing `use flake` line:
+
+```bash
+watch_file nix nix/hooks nix/lib nix/shells
+for file in nix/*.nix nix/hooks/*.nix nix/lib/*.nix nix/shells/*.nix; do
+  if [ -e "$file" ]; then
+    watch_file "$file"
+  fi
+done
+```
+
+Keep `nix_direnv_manual_reload` if you want manual rebuilds. Review the `.envrc` change, then run `direnv allow` when direnv requests approval. Run `nix-direnv-reload` to rebuild the cache, then return to the shell prompt. Manual mode can retain the old environment until that rebuild. A reload alone cannot repair missing watches in nix-direnv 3.1.2. Tailor does not grant approval or rebuild the cache automatically.
+
+Custom imports outside these directories need their own watches before `use flake`. Review and add new Nix files to Git separately, because watches do not change flake source inclusion.
+
+### Nix shell hooks
+
+`nix/loader.nix` still returns a package list. The separate `nix/hooks.nix` returns a shell string from registered hooks only. Missing optional fragments are safe during partial upgrades. Tailor always owns `nix/hooks.nix` and `nix/hooks/core.nix`. Go selects `nix/hooks/go.nix`. The FFmpeg component selects `nix/hooks/go-ffmpeg-statigo.nix`.
+
+New flake starters import both loaders. For a preserved root, manually compose the hook without replacing custom content:
+
+```nix
+shellHook = (import ./nix/hooks.nix { inherit pkgs; }) + "\n" + existingHook;
+```
+
+Replace `existingHook` with your existing hook expression, or omit the concatenation when no hook exists. Pass the same `pkgs` set, including any Go override, to both loaders. Tailor never rewrites existing target roots.
+
+The helper functions run first, component hooks run next, and the core host hook runs last. On NixOS, `LD_LIBRARY_PATH` puts `/run/opengl-driver/lib` first, component libraries next, and existing entries last. The path helper removes duplicate and empty entries and tolerates repeated shell entry and unset variables.
+
+Graphics hooks run only when runtime `/etc/os-release` contains `ID=nixos`. Tailor parses this file without sourcing it. Set `TAILOR_NIXOS_DRIVERS=0` to disable all graphics changes. Pure Nix evaluation cannot identify the host distribution, so package selection uses Linux rather than NixOS. Other Linux hosts receive the packages but no graphics environment changes. Darwin receives neither.
+
+The FFmpeg component adds `vulkan-loader`, `intel-media-driver`, and `vpl-gpu-rt` on Linux. Its library order is oneVPL, Intel media, then Vulkan. It defaults `ONEVPL_SEARCH_PATH` to the oneVPL library directory. It defaults `LIBVA_DRIVERS_PATH` to system DRI when present, otherwise Intel DRI. It defaults `VK_DRIVER_FILES` to sorted, readable system ICD manifests, including files under linked driver directories. These defaults apply only to unset variables. Explicit empty values and user choices remain unchanged. Tailor neither detects GPU vendors nor forces `LIBVA_DRIVER_NAME`.
+
+## Python support
+
+Set `languages.python: true` for one root uv package. False removes only owned `just/python.just` and `nix/python.nix` fragments. Omission preserves them. Python files do not activate support.
+
+Provide regular, non-symlink `pyproject.toml` and `uv.lock` files, a named package, a build backend, and `project.requires-python`. Tailor rejects workspaces, workspace membership, and local, URL, or VCS dependencies. It never creates a manifest, lock, or environment during alteration.
+
+The Nix fragment supplies Python with `packaging` and `pip-audit`, plus uv, Ruff, and BasedPyright. Its `tailor-python` wrapper selects that interpreter even when an unrelated environment puts its `python3` first on `PATH`. The audit package uses the same overridden Python. These packages use the existing `pkgs`. It adds no application libraries, pytest, flake inputs, or lock changes. Declare pytest in the project's default development dependency group.
+
+Python requirements use PEP 440 through `packaging`. A requirement must contain an explicit `>=`, `~=`, or `==` floor without a wildcard. `.python-version`, when present, must contain one `3.MINOR` or `3.MINOR.PATCH` value. Both the selected Nix Python and the project interpreter must satisfy these constraints. A newer compatible interpreter does not test the minimum supported version.
+
+Run `just setup` explicitly to create or synchronise `.venv`. Setup validates metadata, runs `uv lock --check`, then `uv sync --locked --python "$selected_nix_python" --no-python-downloads`. Python recipes set `UV_PYTHON_DOWNLOADS=never`. A conflicting `UV_PROJECT_ENVIRONMENT` fails. An unrelated active environment is not selected.
+
+Quality commands require `.venv/pyvenv.cfg` and executable `.venv/bin/python`. The interpreter can be a normal symlink. Environment directory symlinks and unsafe project parents fail. Quality preflight runs `uv lock --check` and `uv sync --check --locked --python "$project_python" --no-python-downloads`. It never synchronises implicitly.
+
+| Command | Python work after preflight |
+| --- | --- |
+| `just build` | `uv build --python "$project_python" --no-python-downloads` |
+| `just test` | `"$project_python" -m pytest` |
+| `just lint check` | Ruff format check, Ruff check without fixes, BasedPyright with `--baselinemode=lock`, then audit |
+| `just lint correct` | `ruff check --fix --no-unsafe-fixes .`, then `ruff format .`, then all checks and audit |
+
+Build isolation can download build dependencies and execute the backend. The project lock does not pin isolated build dependencies. Builds can create source-tree metadata and distributions. Lint preserves source, locks, and type baselines. Tools can write caches.
+
+Audit exports default groups to a temporary requirements file with `uv export --locked --format requirements-txt --no-emit-project --no-hashes`. The selected Nix Python runs `-m pip_audit --requirement FILE --no-deps --disable-pip --strict`. Project and audit Python must have identical packaging marker environments, including patch versions, implementation, and platform fields. The check uses the managed `packaging` module without installing it in `.venv`. A mismatch stops lint before quality commands or sync. Rebuild `.venv` with explicit setup before retrying. Audit covers the active platform, not every extra or cross-platform lock branch. Export, collection, network, and vulnerability failures stop lint. The temporary file is removed on exit.
+
+`ruff.toml` and `pyrightconfig.json` are Python-only first-fit starters. The type starter selects `standard` with `failOnWarnings: false`. Tailor detects alternative root, ancestor, and nested policies with a TOML parser. It preserves those policies, including under `always` and recut. Existing Black or mypy policy produces adoption guidance instead of a conflicting starter. Adopt explicit Ruff and BasedPyright policies before lint. Tailor does not translate mypy plugins or run implicit BasedPyright recommended defaults. `measure` reports equivalent policies as present and adoption conflicts as warnings. A preserved policy is not proof that root lint can use it. Ruff discovers nested policies for files in those directories. BasedPyright requires an explicit policy at the project root or an ancestor. If only nested type policies exist, manually adopt a root policy before lint. Tailor preserves the nested policies and rejects implicit root defaults.
+
+## Rust support
+
+Set `languages.rust: true` for one root Cargo package or host-compatible workspace. False removes owned Rust fragments. Omission leaves them untouched. Cargo files do not activate Rust.
+
+Rust requires regular root `Cargo.toml` and `Cargo.lock` files. Symlinks, unsafe parents, and missing tools fail before quality commands. The Nix fragment supplies `rustc`, `cargo`, `rustfmt`, `clippy`, and `cargo-audit` from your existing `pkgs`. Pass a coherent overridden package set when you use a custom toolchain. Tailor changes no flake inputs, locks, or toolchain files.
+
+| Command | Rust commands |
+| --- | --- |
+| `just build` | `cargo build --workspace --locked` |
+| `just test` | `cargo test --workspace --locked` |
+| `just lint check` | `cargo fmt --all -- --check`, then `cargo clippy --workspace --all-targets --locked -- -D warnings`, then `cargo audit --file Cargo.lock` |
+| `just lint correct` | `cargo fmt --all`, then all check commands |
+
+Commands cover every workspace member with default features. Tests retain documentation tests. Libraries and multiple binaries need no selection. Cargo keeps its normal outputs. Add `target/` to your ignore file manually if required.
+
+Locked commands can download dependencies and write build caches. Audit can fetch its advisory database. Correction formats source only. It does not update dependencies, generate locks, or apply Clippy fixes. Cargo build scripts are not sandboxed.
+
+Workflow lint runs once, then Go, Python, and Rust run in lexical order, then project hooks run. Rust adds no setup, releases, or Dependabot changes. Existing `justfile` and `flake.nix` roots remain protected, including under `always` and `--recut`. Add missing loader imports manually. Ordinary first-fit files keep their existing alteration rules.
 
 ## Go support
 
-Set `languages.go: true` to add Go development and release files:
+Set `languages.go: true` or `languages.go: {enabled: true}` to add Go development and release files. The mapping form requires Boolean `enabled`:
+
+```yaml
+languages:
+  go:
+    enabled: true
+    cgo: true
+    ffmpeg-statigo: true
+```
+
+The optional keys are `cgo`, `ffmpeg-statigo`, and `ebitengine`. The `cgo` and `ffmpeg-statigo` values must be Booleans. The `ebitengine` value accepts a Boolean or the mapping described in [Ebitengine](#ebitengine). Unknown keys, null values, and a mapping without `enabled` are invalid. The ffmpeg-statigo component requires enabled Go and rejects explicit `cgo: false`. With the component enabled, omitted `cgo` resolves to true without changing authored YAML. Otherwise omitted `cgo` leaves the caller environment unchanged. The always-managed `just/tailor.just` exports the effective `CGO_ENABLED` value once: `"0"` for false or `"1"` for true. This export overrides the caller environment for all managed, imported, and root recipes and project scripts, including setup and source commands. No per-ecosystem export is needed. Disabled Go or absent policy emits no export. The Go shell hook applies the same policy to direct shell commands, independently of the graphics guard and opt-out. The rendered builder workflow also receives the policy. Regenerate managed files after a policy change. Reload the development shell for direct shell commands. Just needs no shell reload.
+
+Component true creates owned Just, Nix package, and Nix hook fragments. The Just fragment is an empty compatibility import. The core `setup` recipe contains the enabled component body. Component false removes only owned fragments. An absent component preserves them, unless Go is explicitly false. Go false removes owned Go and component fragments. Go absent preserves all of them. Default merging preserves the authored Boolean or mapping form and does not insert optional keys.
+
+The component is for consumer repositories with `third_party/ffmpeg-statigo`, not the ffmpeg-statigo source root. It never runs setup automatically. See [explicit setup effects](Commands#ffmpeg-statigo-setup). Release generation and source discovery still use `CGO_ENABLED=0`. This component does not provide cross-platform FFmpeg releases.
+
+Minimal Boolean form:
 
 ```yaml
 languages:
   go: true
 ```
 
-Go is opt-in. New configs use `false`. Existing configs without this setting remain unchanged, including during default merging. Tailor accepts only the `go` key and Boolean values. Null values and unknown language keys are errors. CodeQL language settings do not enable these swatches.
+Go is opt-in. New configs use `false`. Existing configs without this setting remain unchanged, including during default merging. Tailor accepts `go`, `python`, and `rust` language keys. Python and Rust accept only Boolean values. Go also accepts the mapping above. Null values and unknown language keys are errors. CodeQL language settings do not enable these swatches.
 
 | Swatch | Purpose | Default mode |
 |---|---|---|
@@ -114,7 +213,70 @@ Before Tailor creates or replaces the release configuration, `Dockerfile` must b
 
 Before Tailor creates or replaces the builder workflow, it checks the lint and release configurations. Both must already be regular files, or Tailor must plan to create them. Tailor does not check the contents of customised configurations.
 
-When Go is true, Tailor creates or updates `just/go.just` and `nix/go.nix`. The Just fragment adds `build`, `test`, and `lint-go`. The Nix fragment adds Go, golangci-lint, and GoReleaser from the existing `pkgs` set.
+When Go is true, Tailor places Go bodies in `just/tailor.just` and updates the empty `just/go.just` compatibility import. The managed build validates all packages before publication to `bin/`. Library-only modules succeed without `bin/`. Duplicate names, symlinked `bin`, and non-regular outputs fail. Existing regular executables can be replaced. The managed body writes no root binary, but a project script can add one. The Nix fragment retains the existing Go development tools.
+
+### Ebitengine
+
+Set `ebitengine: true` inside the enabled Go mapping for desktop and web support. To add Android, use this declaration:
+
+```yaml
+languages:
+  go:
+    enabled: true
+    ebitengine:
+      enabled: true
+      android:
+        enabled: true
+```
+
+Desktop and web support are always included. Android is off unless its mapping contains `enabled: true`. Enabling Android accepts the Android SDK licence terms. Acceptance applies only to the dedicated shell's private SDK package set, not global Nix settings. Android uses platform 35, build-tools 35.0.0, and NDK 28.2.13676358. Keep different versions in a project-owned shell. There are no profile, licence, or version switches. Unknown keys, nulls, incorrect types, and enabled children under disabled parents fail before writes. Default merging preserves authored declarations.
+
+Omission preserves owned files. Component false or Go false removes them. A declared true component selects desktop and web support, so changing a mapping to Boolean true removes an earlier Android shell. Four private Nix files supply packages, runtime libraries, a hook, and the optional Android shell. No recipe or setup action is added.
+
+Tools include Bash, GNU tools, Git, curl, gzip, zip, unzip, staticcheck, the mobile runner, Brotli, and miniserve. Linux also receives nine ALSA, OpenGL, and X11 libraries, plus graphics diagnostics. Use the selected Go's matching `wasm_exec.js`. Common tools always include FFmpeg (`ffmpeg-headless`), ImageMagick, Vorbis tools, Git LFS, standalone `android-tools`, Node.js, Wrangler, and Butler. No extra switches are needed. Python, NumPy, Pillow, Matplotlib, Blender, and Pyright are not included. Android SDK, NDK, JDK, and Gradle require the enabled Android shell. Engine forks, staticcheck overrides, Blender stubs and bridges, game recipes, and signing files remain project-owned.
+
+Existing effective CGO policy does not change. Linux runtime hooks use the NixOS-only guard and respect `TAILOR_NIXOS_DRIVERS=0`. Host drivers remain first. Host display/audio services, graphics drivers, and device permissions remain external prerequisites.
+
+The Android shell requires x86_64-linux, JDK21, and Gradle8 >=8.13. It includes desktop dependencies for release tests, but no emulator, images, sources, or CMake. The default shell does not evaluate or download the SDK, even when Android is enabled. Missing attributes or versions require a compatible project override.
+
+New flake roots expose the optional Android shell. For an existing root, extend the per-system `devShells` attribute set manually:
+
+```nix
+// pkgs.lib.optionalAttrs
+  (system == "x86_64-linux" && builtins.pathExists ./nix/shells/go-ebitengine-android.nix)
+  {
+    android = import ./nix/shells/go-ebitengine-android.nix { inherit pkgs; };
+  }
+```
+
+Pass the same overridden `pkgs` to both loaders and the Android shell. Do not overwrite an existing `android` output. Review and migrate that output deliberately. Adopt the directory watches above. Tailor never grants direnv trust.
+
+Invoke `tailor-ebitenmobile` only when you want a mobile build. It resolves the project's actual Ebitengine module, including local replacements. It builds the host tool in private temporary storage with read-only module flags, then forwards the original arguments and project flags. Binding forces CGO=1 even when Just exports CGO=0. Temporary files are removed after success, failure, or signals. The runner never installs `@latest` or changes your module declarations.
+
+For iOS, `tailor-ebitenmobile bind -target ios ...` requires macOS and a separately installed, selected, licensed Xcode. Tailor supplies no iOS application. No actual iOS acceptance test is claimed. Real desktop cross-builds, browser, graphics, audio, controllers, signing, Android devices, and macOS/Windows execution require separate platform checks.
+
+Alteration and shell activation do not run installers, SDK managers, signing, device commands, or cloud operations. Explicit Go and Gradle builds can fetch project dependencies.
+
+### Shared Go policy
+
+With Go enabled, a missing `.golangci.yml` receives the shared default as an ordinary first-fit swatch. Customise `.golangci.yml` directly. Normal alterations preserve an existing first-fit file. `always` and `--recut` replace eligible files with the shared default. `never` preserves the file. No ownership marker or `.tailor.yml` lint section is required.
+
+All shared lint and format commands select `.golangci.yml` explicitly. Tailor does not migrate an alternate `.golangci.yaml` automatically. Back up any custom policy, then review and move it to `.golangci.yml` manually before using the commands.
+
+The initial default uses Nyala's reviewed policy. It retains `G306` and three scoped gosec exclusions with their reason comments. It also retains the reviewed linter and formatter path exclusions. These security exceptions are shared default policy, not generated per-project decisions. Review their scope for your project.
+
+| Command | Behaviour |
+|---|---|
+| `just build` | Validate Go packages and publish executable packages to `bin/` |
+| `just test` | Run full `go vet ./...` once, then `go test -cover -covermode=atomic ./...` with console coverage |
+| `just lint` | Read-only checks, identical to `just lint check` |
+| `just lint correct` | Run core workflow lint, then tidy and format enabled ecosystems before their validation checks |
+
+Core workflow lint runs once before ecosystem checks, even when no language is enabled. For Go, subsequent checks run sequentially: `go mod tidy -diff`, `golangci-lint fmt --config .golangci.yml --diff`, `golangci-lint run --config .golangci.yml`, `govulncheck -show verbose ./...`, then diagnostic `gocyclo`. Each failure stops later commands. Lint does not run vet or tests. Test coverage stays in the console and creates no `coverage.out`. Lint rejects modes other than `check` and `correct` before any work.
+
+Optional project-owned scripts at `just/project/build.sh`, `just/project/test.sh`, and `just/project/lint.sh` run with Bash after their managed commands succeed. Scripts run from the project root. The lint script receives `check` or `correct` as its first argument. Keep its check mode read-only. Missing scripts are skipped. Symlinks and non-regular scripts, or linked or non-directory parents, fail visibly. Tailor does not generate or overwrite these scripts. Do not expose alternative quality recipes through wrappers.
+
+Go commands can download modules and write caches. Vulnerability checks can use the network. Setup and release remain separate operational commands. Benchmark and profile commands remain future work.
 
 Every generated Dependabot file contains GitHub Actions and Nix entries. Go true adds `gomod`; Go false omits it. For a missing file, an absent Go setting selects the Go-enabled variant for legacy compatibility.
 
@@ -147,7 +309,7 @@ mcp:
 
 Playwright is independent of Pages. You can enable Playwright when `pages` is absent or `pages.enabled` is false. The MCP server launches and owns its browser. The optional `just pages` command only starts a separate Pages preview server.
 
-A true declaration adds `nix/playwright.nix`, which supplies `playwright-mcp` with Chromium from the existing Nix packages. Playwright is the only production MCP server. Tailor renders one file per client from its fixed server registry, and creates each file only when it is missing:
+A true declaration adds `nix/playwright.nix`, which supplies `playwright-mcp` with Chromium from the existing Nix packages. Tailor renders one file per client from its fixed server registry, and creates each file only when it is missing:
 
 | Client | Starter file | Playwright entry |
 |---|---|---|
@@ -168,9 +330,21 @@ Set `mcp.playwright: false` to remove only an owned `nix/playwright.nix`. Packag
 
 A [validated future contract](https://github.com/wimpysworld/tailor/blob/main/docs/design/mcp-adoption.md) defines explicit entry adoption. The proposed adoption and release flags are not implemented, so current create-missing-only behaviour remains unchanged.
 
-Tailor accepts only the `playwright` key and a Boolean value. Null sections, null values, duplicate or unknown keys, strings, numbers, lists, and nested values are errors. An empty `mcp: {}` mapping keeps the section but leaves Playwright undeclared.
+Tailor accepts `blender` and `playwright`, each with a Boolean value. Null sections, null values, duplicate or unknown keys, strings, numbers, lists, and nested values are errors. An empty `mcp: {}` mapping keeps the section but leaves both integrations undeclared.
 
-New configs set `languages.go`, `pages.enabled`, and `mcp.playwright` to false. Existing configs preserve an absent MCP section, an empty mapping, and explicit true or false values across default merging and later writes. Follow the [activation steps](Commands#activate-playwright-mcp) after you change the setting.
+New configs set `languages.go`, `languages.python`, `languages.rust`, `pages.enabled`, `mcp.blender`, and `mcp.playwright` to false. Existing configs preserve an absent MCP section, an empty mapping, and explicit true or false values across default merging and later writes. Follow the [activation steps](Commands#activate-playwright-mcp) after you change the setting.
+
+### Blender Agent Bridge
+
+Set `mcp.blender: true` to add `nix/blender.nix` and missing shared client starters. Both integrations can be enabled together. Each client uses `blender-agent-bridge` with `blender-bridge --bridge-url http://127.0.0.1:8765`.
+
+The package pins bridge version `0.5.6` and uses the existing Nix package set. It does not install Blender, extensions, asset tools, or local patches. Set `mcp.blender: false` to remove only the owned package fragment. Retained client entries can then lack `blender-bridge`. An absent setting leaves the fragment untouched. Existing clients, disabled entries, roots, and final symlinks remain unchanged, including under `--recut` and `always`.
+
+Pi uses native `type: "stdio"` and `enabled: true` for Blender. This form was checked with Pi 1.1.0 and the installed adapter's Pi 0.99+ translation. Older adapter versions need separate compatibility review. Tailor does not change existing Playwright fields or migrate client files.
+
+Install a compatible Agent Bridge extension separately in Blender 4.2 or later. Open a trusted scene and start the loopback listener yourself. Keep `BLENDER_BRIDGE_TOKEN` in a private client secret mechanism, never tracked files or command arguments. Without a token, reachable local processes can call the listener. Keep **Trust Agent Scripts** off unless explicitly approved. It grants filesystem, network, subprocess, and Python access. Use one active connection, and retain normal client approvals and sandbox restrictions.
+
+Follow the [Blender activation steps](Commands#activate-blender-mcp). Fresh-client discovery, secret forwarding, loopback access, proxy inheritance, and extension compatibility require separate runtime acceptance.
 
 ## Licences
 
@@ -186,7 +360,7 @@ If the licence fetch fails, check the identifier and API access. Earlier changes
 
 ## Default swatch set
 
-Tailor embeds 29 ordinary default swatches. Managed loaders and fragments are a separate class and do not increase this count:
+Tailor embeds 31 ordinary default swatches. Managed loaders and fragments are a separate class and do not increase this count:
 
 | Swatch | Mode |
 |--------|------|
@@ -201,6 +375,8 @@ Tailor embeds 29 ordinary default swatches. Managed loaders and fragments are a 
 | `.github/FUNDING.yml` | `first-fit` |
 | `.github/ISSUE_TEMPLATE/config.yml` | `first-fit` |
 | `justfile` | `first-fit` |
+| `ruff.toml` | `first-fit` (only when `languages.python: true`) |
+| `pyrightconfig.json` | `first-fit` (only when `languages.python: true`) |
 | `.golangci.yml` | `first-fit` (only when `languages.go: true`) |
 | `.goreleaser.yaml` | `first-fit` (only when `languages.go: true`) |
 | `.github/workflows/build-go.yml` | `first-fit` (only when `languages.go: true`) |
