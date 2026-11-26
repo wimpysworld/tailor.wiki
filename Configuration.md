@@ -22,7 +22,7 @@ Alternatively, use `tailor alter --recut` to regenerate the issue configuration.
 
 ## Managed development files
 
-Tailor manages Just and Nix loaders separately from ordinary swatches. The registry contains 36 ordinary entries. Fresh configurations with all languages disabled contain 25 active swatches. The `justfile` and `flake.nix` entries only control creation when those roots are missing.
+Tailor manages Just and Nix loaders separately from ordinary swatches. The registry contains 37 ordinary entries. Fresh configurations with all languages disabled contain 25 active swatches. The `justfile` and `flake.nix` entries only control creation when those roots are missing.
 
 Tailor preserves an existing `justfile` or `flake.nix` for every mode and when its swatch entry is omitted. Tailor reports that root as preserved and inspects supported syntax for missing setup or required manual verification. A missing root with mode `never` or an omitted entry stays missing and produces no root guidance. Connect an existing root only when the exact loader line is absent:
 
@@ -36,9 +36,9 @@ When the package loader is absent, add this expression to the existing Nix packa
 ++ import ./nix/loader.nix { inherit pkgs; }
 ```
 
-The Nix loader adds package lists only. It can use packages from the existing `pkgs` set, but it does not add flake inputs or change outputs. Review and add new Nix files and owned patches to Git, because Nix flakes exclude untracked files. Tailor does not inspect or stage the Git index.
+The Nix loader adds package lists only. It can use packages from the existing `pkgs` set, but it does not add flake inputs or change outputs. The one exception is the pinned ntrecord release binary, which `nix/ntrecord.nix` fetches with a fixed hash. Review and add new Nix files and owned patches to Git, because Nix flakes exclude untracked files. Tailor does not inspect or stage the Git index.
 
-Tailor always reconciles `just/loader.just`, `nix/loader.nix`, and `just/tailor.just`. The fixed loader does not read `.tailor.yml` when Just runs. The generated `build`, `test`, and `lint` dependencies come from the last successful Tailor reconciliation. Go, Python, Rust, Shell, JavaScript, Pages, Blender, and Playwright use their capability declarations:
+Tailor always reconciles `just/loader.just`, `nix/loader.nix`, `just/tailor.just`, and the `nix/ntrecord.nix` [terminal recording](#terminal-recordings) fragment. The fixed loader does not read `.tailor.yml` when Just runs. The generated `build`, `test`, and `lint` dependencies come from the last successful Tailor reconciliation. Go, Python, Rust, Shell, JavaScript, Pages, Blender, and Playwright use their capability declarations:
 
 | Declaration | Managed fragment action |
 | --- | --- |
@@ -106,6 +106,32 @@ The helper functions run first, component hooks run next, and the core host hook
 Component runtime libraries enter `LD_LIBRARY_PATH` on all Linux hosts. Only host-driver discovery requires runtime `/etc/os-release` to contain `ID=nixos`. Tailor parses this file without sourcing it. Set `TAILOR_NIXOS_DRIVERS=0` to disable host-driver discovery, not component runtime paths or CGO policy. Darwin receives neither Linux packages nor graphics hooks.
 
 The FFmpeg component adds `vulkan-loader`, `intel-media-driver`, and `vpl-gpu-rt` on Linux. Its library order is oneVPL, Intel media, then Vulkan. On NixOS, it defaults `ONEVPL_SEARCH_PATH` to the oneVPL library directory and `LIBVA_DRIVERS_PATH` to system DRI or Intel DRI fallback. The core hook defaults `VK_DRIVER_FILES` to sorted, readable host ICD manifests, including files under linked driver directories. This core default also applies to Ebitengine without ffmpeg-statigo. These defaults apply only to unset variables. Explicit empty values and user choices remain unchanged. Tailor neither detects GPU vendors nor forces `LIBVA_DRIVER_NAME`.
+
+### Terminal recordings
+
+Every managed development shell includes `nix/ntrecord.nix`. This fragment has no configuration key. It supplies these tools:
+
+| Tool | Use |
+| --- | --- |
+| `ntrecord` | Records VHS-style tapes to GIF, MP4, WebM, text, or PNG frames. |
+| `ffmpeg` (`ffmpeg-headless`) | Converts recordings, for example to animated WebP. |
+| `gifsicle`, `gifski` | Optimise and encode GIFs. |
+| `oxipng` | Optimises PNG frames and screenshots. |
+
+ntrecord is a pinned release binary for `x86_64-linux`, `aarch64-linux`, `x86_64-darwin`, and `aarch64-darwin`. On other systems the shell omits ntrecord and keeps the other tools.
+
+A wrapper gives ntrecord its fonts. Use `Set FontFamily "Fira Code"` in tapes. Nerd Font symbols, such as Powerline separators and file icons, fall back to Symbols Nerd Font, then DejaVu. The wrapper sets `XDG_DATA_HOME` for the ntrecord process only, not for the shell. Set `NTRECORD_FONT_PATH` to replace the fallback font directories.
+
+Tailor ships no recording recipes. Add your own recipe or script. Run ntrecord without direnv variables, so the recorded shell does not reload the environment, then convert the result:
+
+```bash
+env -u DIRENV_DIR -u DIRENV_FILE -u DIRENV_DIFF -u DIRENV_WATCHES \
+  -u PROMPT_COMMAND -u BASH_ENV \
+  ntrecord demo.tape
+ffmpeg -y -v error -i .demo.mp4 -c:v libwebp_anim -lossless 1 -loop 0 pages/demo.webp
+```
+
+If a preserved `flake.nix` already builds its own ntrecord derivation and font wrapper, remove both. Keep the `nix/loader.nix` import, which now supplies ntrecord.
 
 ## Python support
 
@@ -322,7 +348,8 @@ Go is opt-in. New configs use `false`. Existing configs without this setting rem
 |---|---|---|
 | `.golangci.yml` | Go lint configuration | `first-fit` |
 | `.goreleaser.yaml` | Executable builds, archives, native packages, container images, and GitHub Releases | `first-fit` |
-| `.github/workflows/build-go.yml` | Tests, lint checks, pull request snapshots, and releases from version tags | `first-fit` |
+| `.github/workflows/build-go.yml` | Tests, lint checks, a Nix package build when `flake.nix` and `nix/package.nix` exist, pull request snapshots, and releases from version tags | `first-fit` |
+| `.github/workflows/tailor-vendor-hash.yml` | Fixes `vendorHash` in `nix/package.nix` on Dependabot Go pull requests | `always` |
 | `Dockerfile` | Non-root container image for each executable | `first-fit` |
 
 The release configuration disables CGO and produces these outputs by default:
@@ -432,13 +459,15 @@ The initial default uses Nyala's reviewed policy. It retains `G306` and three sc
 | `just lint` | Read-only checks, identical to `just lint check` |
 | `just lint correct` | Run core workflow lint, then tidy and format enabled ecosystems before their validation checks |
 
-Core workflow lint runs once before ecosystem checks, even when no language is enabled. For Go, subsequent checks run sequentially: `go mod tidy -diff`, `golangci-lint fmt --config .golangci.yml --diff`, `golangci-lint run --config .golangci.yml`, `govulncheck -show verbose ./...`, then diagnostic `gocyclo`. Each failure stops later commands. Lint does not run vet or tests. Test coverage stays in the console and creates no `coverage.out`. Lint rejects modes other than `check` and `correct` before any work.
+Core workflow lint runs once before ecosystem checks, even when no language is enabled. For Go, subsequent checks run sequentially: `go mod tidy -diff`, the `vendorHash` check, `golangci-lint fmt --config .golangci.yml --diff`, `golangci-lint run --config .golangci.yml`, `govulncheck -show verbose ./...`, then diagnostic `gocyclo`. Each failure stops later commands. Lint does not run vet or tests. Test coverage stays in the console and creates no `coverage.out`. Lint rejects modes other than `check` and `correct` before any work.
+
+The `vendorHash` check compares the literal `vendorHash` in the project-owned `nix/package.nix` with the hash of the Go module vendor directory. It runs `go mod vendor -o <tmpdir>` in a temporary directory outside the project, then `nix hash path --sri <tmpdir>`, and removes the temporary directory afterwards. Check mode is read-only. On a mismatch it fails and prints the file path, the declared hash, and the computed hash. `just lint correct` replaces the declared hash in place. The check is skipped with a message when `nix/package.nix` is absent, has no single literal `vendorHash`, sets `vendorHash = null`, sets `proxyVendor = true`, `modRoot`, or `overrideModAttrs`, or when `nix` is unavailable. `go mod vendor` reads the module cache and can download missing modules.
 
 Optional project-owned scripts at `just/project/build.sh`, `just/project/test.sh`, and `just/project/lint.sh` run with Bash after their managed commands succeed. Scripts run from the project root. The lint script receives `check` or `correct` as its first argument. Keep its check mode read-only. Missing scripts are skipped. Symlinks and non-regular scripts, or linked or non-directory parents, fail visibly. Tailor does not generate or overwrite these scripts. Do not expose alternative quality recipes through wrappers.
 
-Go commands can download modules and write caches. Vulnerability checks can use the network. Setup and release remain separate operational commands. Benchmark and profile commands remain future work.
+Go commands, including `go mod vendor` in the `vendorHash` check, can download modules and write caches. Vulnerability checks can use the network. Setup and release remain separate operational commands. Benchmark and profile commands remain future work.
 
-Every generated Dependabot file contains GitHub Actions and Nix entries. Go true adds `gomod`; Go false omits it. For a missing file, an absent Go setting selects the Go-enabled variant for legacy compatibility.
+Every generated Dependabot file contains GitHub Actions and Nix entries. Go true adds `gomod`; Go false omits it. The `gomod` entry groups all modules into one weekly pull request, so open Go pull requests do not conflict on the `vendorHash` line. For a missing file, an absent Go setting selects the Go-enabled variant for legacy compatibility.
 
 Dependabot uses [whole-file ownership](https://github.com/wimpysworld/tailor/blob/main/docs/design/dependabot-ownership.md). The exact first line is:
 
@@ -457,6 +486,16 @@ Active management reports a conflict for `.github/dependabot.yaml`, unsafe paren
 Existing first-fit ordinary swatches stay unchanged after you enable Go. `tailor alter --recut` replaces all eligible first-fit ordinary swatches, not only Go files. `never` always preserves an ordinary swatch.
 
 Set Go to false to remove only the owned managed fragments and stop ordinary Go swatch processing. Remove the setting to leave managed fragments untouched. In both cases, Tailor preserves existing ordinary Go swatches, even with `--recut`. Existing builder workflows still run on GitHub.
+
+### Dependabot vendorHash fixes
+
+A Go module update changes the vendor hash, so the Nix build in `build-go.yml` fails on every Dependabot Go pull request. `.github/workflows/tailor-vendor-hash.yml` fixes this. It does nothing in a project without `flake.nix`, a regular `nix/package.nix`, and exactly one literal `vendorHash = "sha256-...";` line.
+
+The workflow runs on `pull_request`, never `pull_request_target`. It acts only on pull requests that `dependabot[bot]` opens from a `dependabot/go_modules/` branch in the same repository. A read-only job builds `.#default.goModules` with a fake hash and reads the true hash from the Nix error. A second job with `contents: write` replaces the exact old hash and pushes one commit to the Dependabot branch, without force. The commit message contains `[dependabot skip]`, so Dependabot can still rebase the pull request. The workflow uses only the built-in `GITHUB_TOKEN` and needs no secrets or GitHub App.
+
+GitHub holds the workflow runs for a commit pushed with `GITHUB_TOKEN`. Before you merge, open the pull request and select "Approve workflows to run". Then wait for the checks to pass. Merge automation, such as `gh-bot-merge`, must not merge a Dependabot pull request before the approved runs pass. If you approve the pull request before the fix commit arrives, `dismiss_stale_reviews_on_push` dismisses that review, so approve after the fix.
+
+Do not add the workflow's jobs to the ruleset's required status checks, because both jobs skip on most pull requests. The workflow skips a branch that a person pushed to. Use `just lint correct` there. To opt out, set the entry to `never`.
 
 ## MCP support
 
@@ -528,7 +567,7 @@ If the licence fetch fails, check the identifier and API access. Earlier changes
 
 ## Default swatch set
 
-Tailor embeds 36 ordinary default swatches. Fresh configurations with all languages disabled contain 25 active swatches. Managed loaders and fragments are a separate class and do not increase this count:
+Tailor embeds 37 ordinary default swatches. Fresh configurations with all languages disabled contain 25 active swatches. Managed loaders and fragments are a separate class and do not increase this count:
 
 | Swatch | Mode |
 |--------|------|
@@ -553,6 +592,7 @@ Tailor embeds 36 ordinary default swatches. Fresh configurations with all langua
 | `.golangci.yml` | `first-fit` (only when `languages.go: true`) |
 | `.goreleaser.yaml` | `first-fit` (only when `languages.go: true`) |
 | `.github/workflows/build-go.yml` | `first-fit` (only when `languages.go: true`) |
+| `.github/workflows/tailor-vendor-hash.yml` | `always` (only when `languages.go: true`) |
 | `Dockerfile` | `first-fit` (only when `languages.go: true`) |
 | `flake.nix` | `first-fit` |
 | `.gitignore` | `first-fit` |
